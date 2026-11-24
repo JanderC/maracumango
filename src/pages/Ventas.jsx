@@ -7,7 +7,7 @@ import {
   RiAddLine, RiSubtractLine, RiDeleteBinLine,
   RiSearchLine, RiCloseLine, RiCheckLine,
   RiImageLine, RiHistoryLine,
-  RiShoppingCartLine, RiEyeLine, RiFileList2Line
+  RiShoppingCartLine, RiEyeLine, RiFileList2Line, RiPauseCircleLine
 } from 'react-icons/ri';
 
 /* ─── Pago dividido: helpers de presentación ─── */
@@ -27,6 +27,13 @@ const pesosPorBsDeVenta = (v) => {
 };
 const fmtTasaBs = (n) => Number(n).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const unir = (...valores) => [...new Set(valores.filter(Boolean))].join(' + ');
+const haceCuanto = (iso) => {
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (min < 1) return 'hace un momento';
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `hace ${h} h ${min % 60} min` : new Date(iso).toLocaleString('es-VE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
 
 /* ─── Modal genérico ─── */
 const Modal = ({ show, onClose, children, titulo, maxWidth = 520 }) => {
@@ -526,6 +533,21 @@ export default function Ventas() {
   const [ancla, setAncla] = useState(1);          // cuál de los dos montos escribió el cajero (1 o 2)
   const [montoAncla, setMontoAncla] = useState('');
   const [notas, setNotas] = useState('');
+  /* Pedidos en espera: carritos guardados en el servidor para cobrarlos cuando el cliente vuelva.
+     No son ventas (no tocan caja ni reportes) y se ven desde cualquier equipo. */
+  const [pedidosEspera, setPedidosEspera] = useState([]);
+  const [modalEspera, setModalEspera] = useState(false);          // lista de pedidos en espera
+  const [modalGuardarEspera, setModalGuardarEspera] = useState(false);
+  const [referenciaEspera, setReferenciaEspera] = useState('');
+  const [guardandoEspera, setGuardandoEspera] = useState(false);
+  const cargarEspera = async () => {
+    try { const { data } = await API.get('/pedidos-espera'); setPedidosEspera(data.pedidos || []); } catch { /* sin conexión: se reintenta luego */ }
+  };
+  useEffect(() => {
+    cargarEspera();
+    const t = setInterval(cargarEspera, 30000); // para ver los que dejan en espera desde otro equipo
+    return () => clearInterval(t);
+  }, []);
   const [procesando, setProcesando] = useState(false);
   const [modalTicket, setModalTicket] = useState(false);
   const [ventaRealizada, setVentaRealizada] = useState(null);
@@ -720,6 +742,52 @@ export default function Ventas() {
   };
 
   const quitarItem = (idx) => setCarrito(c => c.filter((_, i) => i !== idx));
+
+  /* ── Pedidos en espera ── */
+  const guardarEnEspera = async () => {
+    if (carrito.length === 0) { toast.error('El carrito está vacío'); return; }
+    if (!referenciaEspera.trim()) { toast.error('Escribe un nombre o seña para reconocer al cliente'); return; }
+    setGuardandoEspera(true);
+    try {
+      await API.post('/pedidos-espera', { referencia: referenciaEspera.trim(), items: carrito, notas, total_cop: totalCOP });
+      toast.success(`Pedido de "${referenciaEspera.trim()}" en espera`);
+      setCarrito([]); setNotas(''); setMontoRecibido(''); setModalGuardarEspera(false);
+      cargarEspera();
+    } catch (err) {
+      toast.error(err.response?.data?.mensaje || 'No se pudo dejar en espera');
+    } finally { setGuardandoEspera(false); }
+  };
+
+  // Pasa el pedido al carrito (con los precios de hoy si el producto sigue a la venta) y lo quita de la espera
+  const retomarEspera = async (p) => {
+    if (carrito.length > 0 && !window.confirm('Ya tienes productos en el carrito. Se van a reemplazar por este pedido.\n\nSi los quieres conservar, cancela y déjalos en espera primero.')) return;
+    try {
+      await API.delete(`/pedidos-espera/${p.id}`);
+    } catch (err) {
+      toast.error(err.response?.data?.mensaje || 'No se pudo retomar el pedido');
+      cargarEspera();
+      return;
+    }
+    setCarrito(p.items.map(i => {
+      const actual = productos.find(x => x.id === i.id);
+      return actual ? { ...i, ...actual, cantidad: i.cantidad, toppingsSeleccionados: i.toppingsSeleccionados || [], _key: i._key } : i;
+    }));
+    setNotas(p.notas || '');
+    setMontoRecibido('');
+    setVista('pos');
+    setModalEspera(false);
+    cargarEspera();
+    toast.success(`Pedido de "${p.referencia}" listo para cobrar`);
+  };
+
+  const descartarEspera = async (p) => {
+    if (!window.confirm(`¿Descartar el pedido de "${p.referencia}"? No se cobra ni se registra.`)) return;
+    try {
+      await API.delete(`/pedidos-espera/${p.id}`);
+      toast.success('Pedido descartado');
+    } catch (err) { toast.error(err.response?.data?.mensaje || 'No se pudo descartar'); }
+    cargarEspera();
+  };
 
   /* ── Totales (COP es la moneda nativa de los productos) ── */
   const totalCOP = carrito.reduce((acc, item) => {
@@ -976,6 +1044,19 @@ export default function Ventas() {
               {tab.icon} {tab.label}
             </button>
           ))}
+          <button onClick={() => { cargarEspera(); setModalEspera(true); }} data-testid="btn-en-espera" style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '9px 18px', borderRadius: 12, border: 'none',
+            background: pedidosEspera.length ? '#FFF3E0' : '#fff',
+            color: pedidosEspera.length ? '#E65100' : 'var(--texto-suave)',
+            fontFamily: 'Poppins', fontWeight: 600, fontSize: '0.85rem',
+            cursor: 'pointer', boxShadow: '0 2px 8px rgba(0,0,0,0.06)'
+          }}>
+            <RiPauseCircleLine /> En espera
+            {pedidosEspera.length > 0 && (
+              <span style={{ background: 'var(--naranja)', color: '#fff', borderRadius: 10, padding: '0 8px', fontSize: '0.75rem', fontWeight: 800 }}>{pedidosEspera.length}</span>
+            )}
+          </button>
         </div>
       </div>
 
@@ -1560,6 +1641,17 @@ export default function Ventas() {
                   {procesando ? <span className="spinner-border spinner-border-sm" /> : <RiCheckLine />}
                   {procesando ? 'Procesando...' : 'Registrar pedido'}
                 </button>
+                <button
+                  onClick={() => { setReferenciaEspera(''); setModalGuardarEspera(true); }}
+                  disabled={procesando}
+                  style={{
+                    width: '100%', padding: '10px', marginTop: 8,
+                    background: '#fff', color: '#E65100', border: '2px dashed var(--naranja)', borderRadius: 14,
+                    fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8
+                  }}>
+                  <RiPauseCircleLine /> Dejar en espera
+                </button>
               </div>
             )}
           </div>
@@ -1721,6 +1813,58 @@ export default function Ventas() {
       />
 
       {/* Modal detalle venta */}
+      {/* Guardar el carrito actual en espera */}
+      <Modal show={modalGuardarEspera} onClose={() => setModalGuardarEspera(false)} titulo="⏸ Dejar pedido en espera" maxWidth={420}>
+        <p style={{ fontSize: '0.82rem', color: 'var(--texto-suave)', marginBottom: 12 }}>
+          El pedido queda guardado para cobrarlo cuando el cliente vuelva. Todavía no es una venta: no entra a la caja.
+        </p>
+        <label style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--texto-suave)' }}>NOMBRE O SEÑA DEL CLIENTE</label>
+        <input className="input-mm" autoFocus maxLength={80} placeholder="Ej: María, señor de gorra azul, mesa 3"
+          value={referenciaEspera} onChange={e => setReferenciaEspera(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') guardarEnEspera(); }}
+          style={{ marginTop: 6, marginBottom: 14 }} />
+        <div style={{ background: 'var(--crema)', borderRadius: 10, padding: '10px 14px', fontSize: '0.8rem', marginBottom: 16 }}>
+          {carrito.reduce((a, i) => a + i.cantidad, 0)} producto(s) · <strong>COP$ {Math.round(totalCOP).toLocaleString('es-CO')}</strong>
+        </div>
+        <button className="btn-verde" onClick={guardarEnEspera} disabled={guardandoEspera} style={{ width: '100%' }}>
+          {guardandoEspera ? 'Guardando...' : 'Guardar en espera'}
+        </button>
+      </Modal>
+
+      {/* Lista de pedidos en espera */}
+      <Modal show={modalEspera} onClose={() => setModalEspera(false)} titulo={`⏸ Pedidos en espera (${pedidosEspera.length})`} maxWidth={560}>
+        {pedidosEspera.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 24, color: 'var(--texto-suave)', fontSize: '0.85rem' }}>
+            No hay pedidos en espera.
+          </div>
+        ) : pedidosEspera.map(p => (
+          <div key={p.id} data-testid="pedido-espera" style={{ border: '1px solid #EEE', borderRadius: 14, padding: '12px 14px', marginBottom: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{p.referencia}</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--texto-suave)' }}>
+                  {haceCuanto(p.creado_en)}{p.creado_por ? ` · ${p.creado_por}` : ''}
+                </div>
+              </div>
+              <div style={{ fontWeight: 800, color: 'var(--verde)', whiteSpace: 'nowrap' }}>COP$ {Math.round(p.total_cop).toLocaleString('es-CO')}</div>
+            </div>
+            <div style={{ fontSize: '0.78rem', margin: '8px 0', color: '#424242' }}>
+              {p.items.map((i, k) => (
+                <div key={k}>{i.cantidad}x {i.nombre}{i.toppingsSeleccionados?.length ? ` + ${i.toppingsSeleccionados.map(t => t.nombre).join(', ')}` : ''}</div>
+              ))}
+              {p.notas && <div style={{ color: '#E65100', marginTop: 4 }}>📝 {p.notas}</div>}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn-verde" onClick={() => retomarEspera(p)} style={{ flex: 1, padding: '8px' }}>Retomar y cobrar</button>
+              <button onClick={() => descartarEspera(p)} style={{
+                padding: '8px 14px', borderRadius: 10, border: 'none', background: '#FFEBEE', color: '#C62828',
+                fontFamily: 'Poppins', fontWeight: 600, fontSize: '0.8rem', cursor: 'pointer'
+              }}>Descartar</button>
+            </div>
+          </div>
+        ))}
+      </Modal>
+
       <Modal show={modalDetalle} onClose={() => setModalDetalle(false)} titulo={`Detalle pedido #${ventaDetalle?.id}`} maxWidth={480}>
         {ventaDetalle && (
           <div>
