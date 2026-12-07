@@ -44,8 +44,14 @@ const formVacio = {
   nombre: '', descripcion: '', categoria_id: '', inventario_id: '',
   costo_unitario_cop: '', porcentaje_ganancia: '', precio_manual_cop: '',
   usar_precio_manual: false, tiene_toppings: false, toppings_ids: [], codigo: '',
-  producto_padre_id: '', carpeta_id: '', orden: 0
+  producto_padre_id: '', carpeta_id: '', orden: 0,
+  descuento_pct: '', descuento_desde: '', descuento_hasta: ''
 };
+
+// '2026-12-15' → '15/12/2026'
+const fmtFecha = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
+const hoyLocal = () => new Date().toLocaleDateString('en-CA'); // AAAA-MM-DD en la hora del equipo
+const precioConDescuento = (precio, pct) => Math.round(Number(precio) * (100 - Number(pct)) / 100);
 
 const carpetaVacia = { nombre: '', orden: 0 };
 
@@ -77,6 +83,32 @@ export default function Productos() {
   const [carpetaImagen, setCarpetaImagen] = useState(null);
   const [carpetaPrevista, setCarpetaPrevista] = useState(null);
   const [guardandoCarpeta, setGuardandoCarpeta] = useState(false);
+
+  // Descuento programado
+  const [descuentoAbierto, setDescuentoAbierto] = useState(false);
+  const [modalDescMasivo, setModalDescMasivo] = useState(false);
+  const [descMasivo, setDescMasivo] = useState({ pct: '10', desde: '', hasta: '' });
+  const [guardandoDescMasivo, setGuardandoDescMasivo] = useState(false);
+  const aplicarDescuentoMasivo = async (quitar) => {
+    if (!quitar) {
+      if (!(Number(descMasivo.pct) > 0 && Number(descMasivo.pct) < 100)) { toast.error('El descuento debe ser un porcentaje entre 1 y 99'); return; }
+      if (!descMasivo.desde) { toast.error('Indica el día del descuento'); return; }
+      const rango = descMasivo.hasta && descMasivo.hasta !== descMasivo.desde
+        ? `del ${fmtFecha(descMasivo.desde)} al ${fmtFecha(descMasivo.hasta)}` : `el ${fmtFecha(descMasivo.desde)}`;
+      if (!window.confirm(`¿Programar ${descMasivo.pct}% de descuento en TODOS los productos ${rango}?\n\nReemplaza cualquier otro descuento que ya tuvieran programado.`)) return;
+    } else if (!window.confirm('¿Quitar el descuento programado de TODOS los productos?')) return;
+    setGuardandoDescMasivo(true);
+    try {
+      const { data } = await API.patch('/productos/descuento-masivo', quitar ? { quitar: true } : {
+        descuento_pct: descMasivo.pct, descuento_desde: descMasivo.desde, descuento_hasta: descMasivo.hasta || descMasivo.desde
+      });
+      toast.success(data.mensaje);
+      setModalDescMasivo(false);
+      cargar();
+    } catch (err) {
+      toast.error(err.response?.data?.mensaje || 'No se pudo programar el descuento');
+    } finally { setGuardandoDescMasivo(false); }
+  };
 
   // Precio final en COP (manual o calculado por porcentaje de ganancia)
   const precioCalculadoCop = () => {
@@ -133,6 +165,7 @@ export default function Productos() {
   const abrirCrear = () => {
     setProductoSel(null);
     setForm(formVacio);
+    setDescuentoAbierto(false);
     setImagen(null);
     setPrevistaImagen(null);
     setReceta([]);
@@ -164,8 +197,12 @@ export default function Productos() {
         codigo: p.codigo || '',
         producto_padre_id: p.producto_padre_id || '',
         carpeta_id: p.carpeta_id || '',
-        orden: p.orden || 0
+        orden: p.orden || 0,
+        descuento_pct: p.descuento_pct ? String(Number(p.descuento_pct)) : '',
+        descuento_desde: p.descuento_desde || '',
+        descuento_hasta: p.descuento_hasta || ''
       });
+      setDescuentoAbierto(!!p.descuento_pct);
       setPrevistaImagen(p.imagen_url);
       setReceta(recetaData.insumos || []);
     } catch { toast.error('Error cargando producto'); }
@@ -197,6 +234,14 @@ export default function Productos() {
     }
     if (!tasaCop) {
       toast.error('Debes cargar una tasa COP antes de crear productos');
+      return;
+    }
+    if (form.descuento_pct !== '' && !(Number(form.descuento_pct) > 0 && Number(form.descuento_pct) < 100)) {
+      toast.error('El descuento debe ser un porcentaje entre 1 y 99');
+      return;
+    }
+    if (form.descuento_pct !== '' && !form.descuento_desde) {
+      toast.error('Indica el día del descuento');
       return;
     }
     if (form.producto_padre_id === 'pendiente') {
@@ -404,6 +449,14 @@ export default function Productos() {
           }}>
             📁 Carpetas
           </button>
+          <button onClick={() => setModalDescMasivo(true)} style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            background: '#FFF3E0', border: '2px solid #FFCC80', borderRadius: 10,
+            padding: '10px 16px', fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.85rem',
+            color: '#E65100', cursor: 'pointer'
+          }}>
+            🏷️ Descuento a todos
+          </button>
           <button className="btn-verde" onClick={abrirCrear} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <RiAddLine /> Nuevo producto
           </button>
@@ -510,6 +563,16 @@ export default function Productos() {
                     ≈ ${parseFloat(prod.precio_final_usd).toFixed(2)} USD
                   </span>
                 </div>
+                {prod.descuento_pct && (prod.descuento_hasta || '') >= hoyLocal() && (
+                  <div style={{
+                    background: prod.descuento_pct_vigente ? '#FFEBEE' : '#FFF3E0', color: prod.descuento_pct_vigente ? '#C62828' : '#E65100',
+                    borderRadius: 8, padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, marginBottom: 6
+                  }}>
+                    🏷️ -{Number(prod.descuento_pct)}% {prod.descuento_pct_vigente ? 'HOY' : 'programado'}
+                    {' · '}{prod.descuento_desde === prod.descuento_hasta ? fmtFecha(prod.descuento_desde) : `${fmtFecha(prod.descuento_desde)} al ${fmtFecha(prod.descuento_hasta)}`}
+                    {' · '}${precioConDescuento(prod.precio_final_cop, prod.descuento_pct).toLocaleString('es-CO')}
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
                   <span style={{ fontSize: '0.75rem', color: 'var(--texto-suave)' }}>Ganancia</span>
                   <span style={{
@@ -543,6 +606,43 @@ export default function Productos() {
       )}
 
       {/* Modal Form */}
+      {/* Descuento para todos los productos */}
+      <Modal show={modalDescMasivo} onClose={() => setModalDescMasivo(false)} titulo="🏷️ Descuento a todos los productos">
+        <p style={{ fontSize: '0.82rem', color: 'var(--texto-suave)', marginBottom: 14 }}>
+          Programa el mismo descuento en todos los productos. Solo rige en esos días; después todos vuelven solos a su precio normal.
+          Los toppings no llevan descuento.
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10, marginBottom: 12 }}>
+          <div>
+            <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Descuento (%)</label>
+            <input className="input-mm" type="number" min="1" max="99" value={descMasivo.pct} onChange={e => setDescMasivo({ ...descMasivo, pct: e.target.value })} />
+          </div>
+          <div>
+            <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Desde el día</label>
+            <input className="input-mm" type="date" min={hoyLocal()} value={descMasivo.desde}
+              onChange={e => setDescMasivo({ ...descMasivo, desde: e.target.value, hasta: !descMasivo.hasta || descMasivo.hasta < e.target.value ? e.target.value : descMasivo.hasta })} />
+          </div>
+          <div>
+            <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Hasta el día</label>
+            <input className="input-mm" type="date" min={descMasivo.desde || hoyLocal()} value={descMasivo.hasta} onChange={e => setDescMasivo({ ...descMasivo, hasta: e.target.value })} />
+          </div>
+        </div>
+        {productos.some(p => p.descuento_pct && (p.descuento_hasta || '') >= hoyLocal()) && (
+          <div style={{ background: '#FFF3E0', borderRadius: 10, padding: '8px 12px', fontSize: '0.78rem', color: '#E65100', marginBottom: 12 }}>
+            Ahora hay {productos.filter(p => p.descuento_pct && (p.descuento_hasta || '') >= hoyLocal()).length} producto(s) con descuento programado.
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn-verde" onClick={() => aplicarDescuentoMasivo(false)} disabled={guardandoDescMasivo} style={{ flex: 1 }}>
+            {guardandoDescMasivo ? 'Guardando...' : 'Programar a todos'}
+          </button>
+          <button onClick={() => aplicarDescuentoMasivo(true)} disabled={guardandoDescMasivo} style={{
+            padding: '10px 14px', borderRadius: 10, border: 'none', background: '#FFEBEE', color: '#C62828',
+            fontFamily: 'Poppins', fontWeight: 600, fontSize: '0.8rem', cursor: 'pointer'
+          }}>Quitar descuento a todos</button>
+        </div>
+      </Modal>
+
       <Modal show={modalForm} onClose={() => setModalForm(false)} titulo={productoSel ? 'Editar producto' : 'Nuevo producto'}>
 
         {/* Tipo de producto: principal o secundario (variante) */}
@@ -739,6 +839,55 @@ export default function Productos() {
               </div>
             </div>
           )}
+
+          {/* Descuento programado */}
+          <div style={{ gridColumn: '1/-1' }}>
+            {!descuentoAbierto ? (
+              <button type="button" data-testid="btn-programar-descuento" onClick={() => {
+                setDescuentoAbierto(true);
+                setForm(f => ({ ...f, descuento_pct: f.descuento_pct || '10' }));
+              }} style={{
+                width: '100%', padding: '11px', borderRadius: 12, border: '2px dashed #FFB74D', background: '#FFF8E1',
+                color: '#E65100', fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer'
+              }}>🏷️ Programar descuento</button>
+            ) : (
+              <div data-testid="seccion-descuento" style={{ border: '2px solid #FFCC80', background: '#FFF8E1', borderRadius: 12, padding: '14px 16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.88rem', color: '#E65100' }}>🏷️ Descuento programado</span>
+                  <button type="button" onClick={() => { setDescuentoAbierto(false); setForm(f => ({ ...f, descuento_pct: '', descuento_desde: '', descuento_hasta: '' })); }} style={{
+                    background: '#FFEBEE', border: 'none', borderRadius: 8, padding: '4px 10px', color: '#C62828',
+                    fontFamily: 'Poppins', fontWeight: 600, fontSize: '0.75rem', cursor: 'pointer'
+                  }}>Quitar descuento</button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
+                  <div>
+                    <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Descuento (%)</label>
+                    <input className="input-mm" type="number" min="1" max="99" step="1" value={form.descuento_pct}
+                      onChange={e => setForm({ ...form, descuento_pct: e.target.value })} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Desde el día</label>
+                    <input className="input-mm" type="date" min={hoyLocal()} value={form.descuento_desde}
+                      onChange={e => setForm({ ...form, descuento_desde: e.target.value, descuento_hasta: !form.descuento_hasta || form.descuento_hasta < e.target.value ? e.target.value : form.descuento_hasta })} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.75rem', fontWeight: 600, marginBottom: 4, display: 'block' }}>Hasta el día</label>
+                    <input className="input-mm" type="date" min={form.descuento_desde || hoyLocal()} value={form.descuento_hasta}
+                      onChange={e => setForm({ ...form, descuento_hasta: e.target.value })} />
+                  </div>
+                </div>
+                {Number(form.descuento_pct) > 0 && form.descuento_desde && Number(precioCalculadoCop()) > 0 && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', color: '#5D4037' }}>
+                    {form.descuento_desde === (form.descuento_hasta || form.descuento_desde)
+                      ? <>El <strong>{fmtFecha(form.descuento_desde)}</strong></>
+                      : <>Del <strong>{fmtFecha(form.descuento_desde)}</strong> al <strong>{fmtFecha(form.descuento_hasta)}</strong></>}
+                    {' '}se vende a <strong style={{ color: '#C62828' }}>${precioConDescuento(precioCalculadoCop(), form.descuento_pct).toLocaleString('es-CO')}</strong>
+                    {' '}en vez de ${Number(precioCalculadoCop()).toLocaleString('es-CO')}. Después vuelve solo a su precio normal.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Toppings toggle */}
           <div style={{ gridColumn: '1/-1' }}>

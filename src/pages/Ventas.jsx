@@ -102,12 +102,25 @@ const ProductoCard = ({ prod, onClick }) => (
     </div>
     <div style={{ padding: '10px 12px' }}>
       <div style={{ fontWeight: 700, fontSize: '0.82rem', marginBottom: 2, lineHeight: 1.2 }}>{prod.nombre}</div>
-      <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--verde)' }}>
-        ${Number(prod.precio_final_cop).toLocaleString('es-CO')}
-      </div>
+      <PrecioConDescuento prod={prod} tamano="0.95rem" />
     </div>
   </div>
 );
+
+/* ─── Precio con descuento del día (tachado + etiqueta) ─── */
+const PrecioConDescuento = ({ prod, tamano = '0.95rem' }) => {
+  const pct = Number(prod.descuento_pct_vigente || 0);
+  if (!pct) {
+    return <div style={{ fontWeight: 800, fontSize: tamano, color: 'var(--verde)' }}>${Number(prod.precio_final_cop).toLocaleString('es-CO')}</div>;
+  }
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+      <span style={{ fontWeight: 800, fontSize: tamano, color: '#C62828' }}>${Number(prod.precio_final_cop).toLocaleString('es-CO')}</span>
+      <span style={{ fontSize: '0.72rem', color: 'var(--texto-suave)', textDecoration: 'line-through' }}>${Number(prod.precio_normal_cop).toLocaleString('es-CO')}</span>
+      <span style={{ background: '#C62828', color: '#fff', borderRadius: 6, padding: '0 5px', fontSize: '0.65rem', fontWeight: 800 }}>-{pct}%</span>
+    </div>
+  );
+};
 
 /* ─── Card de carpeta en el POS ─── */
 const CarpetaCard = ({ carpeta, onClick }) => (
@@ -251,7 +264,7 @@ const ModalVariantes = ({ padre, variantes, onSeleccionar, onClose }) => {
                 </div>
                 <div style={{ padding: '8px 10px' }}>
                   <div style={{ fontWeight: 600, fontSize: '0.8rem', lineHeight: 1.25 }}>{v.nombre}</div>
-                  <div style={{ fontWeight: 800, fontSize: '0.85rem', color: 'var(--verde)', marginTop: 2 }}>${Number(v.precio_final_cop).toLocaleString('es-CO')}</div>
+                  <div style={{ marginTop: 2 }}><PrecioConDescuento prod={v} tamano="0.85rem" /></div>
                 </div>
               </button>
             ))}
@@ -286,6 +299,7 @@ const construirTicketESCPOS = (venta) => {
     raw([ESC, 0x21, 0x18]);  // doble alto + negrita (más grande, sin perder ancho de línea)
     texto(`${item.producto_nombre} ${item.cantidad} x ${Number(item.precio_unitario_cop).toLocaleString('es-CO')}\n`);
     raw([ESC, 0x21, 0x00]);  // texto normal
+    if (Number(item.descuento_pct) > 0) texto(`   Descuento ${Number(item.descuento_pct)}% (antes ${Number(item.precio_normal_cop).toLocaleString('es-CO')})\n`);
     (item.toppings || []).forEach(t => texto(`   + ${t.topping_nombre}\n`));
     raw([ESC, 0x21, 0x08]);  // negrita
     texto(`   $${Number(item.subtotal_cop).toLocaleString('es-CO')}\n`);
@@ -375,6 +389,7 @@ const ModalTicket = ({ show, venta, onClose, onImprimir }) => {
                   <div>
                     <span style={{ fontWeight: 600 }}>{item.producto_nombre}</span>
                     <span style={{ color: 'var(--texto-suave)' }}> x{item.cantidad}</span>
+                    {Number(item.descuento_pct) > 0 && <span style={{ color: '#C62828', fontWeight: 700, fontSize: '0.75rem' }}> -{Number(item.descuento_pct)}%</span>}
                   </div>
                   <span style={{ fontWeight: 700 }}>${Number(subtotalProducto).toLocaleString('es-CO')}</span>
                 </div>
@@ -638,6 +653,20 @@ export default function Ventas() {
   };
 
   useEffect(() => { cargarPOS(); }, []);
+  // Si la pantalla queda abierta de un día para otro, recarga los precios al cambiar la fecha
+  // (un descuento programado empieza o termina a la medianoche)
+  useEffect(() => {
+    let dia = new Date().toLocaleDateString('en-CA');
+    const t = setInterval(() => {
+      const ahora = new Date().toLocaleDateString('en-CA');
+      if (ahora === dia) return;
+      dia = ahora;
+      cargarPOS();
+      setCarpetaActiva(ca => { if (ca?.id) cargarContenidoCarpeta(ca.id); return ca; });
+      toast.info('Nuevo día: se actualizaron los precios', { autoClose: 4000 });
+    }, 60000);
+    return () => clearInterval(t);
+  }, []);
 
   // Aviso si se está vendiendo con la caja cerrada (el efectivo no quedaría cuadrado)
   const [cajaAbierta, setCajaAbierta] = useState(null);
@@ -887,6 +916,10 @@ export default function Ventas() {
           toppings_ids: (i.toppingsSeleccionados || []).map(t => t.id)
         }))
       });
+      if (Math.abs(Number(data.venta.total_cop) - totalCOP) >= 1) {
+        toast.warning(`Ojo: el total registrado es COP$ ${Number(data.venta.total_cop).toLocaleString('es-CO')} (cambió el precio de algún producto). Revisa el vuelto.`, { autoClose: 10000 });
+        cargarPOS();
+      }
       setVentaRealizada(data.venta);
       setCarrito([]);
       setNotas('');
@@ -1198,7 +1231,10 @@ export default function Ventas() {
                   <div key={idx} style={{ marginBottom: 14, paddingBottom: 14, borderBottom: '1px solid #F5F5F5' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
                       <div style={{ flex: 1 }}>
-                        <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{item.nombre}</div>
+                        <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                          {item.nombre}
+                          {Number(item.descuento_pct_vigente) > 0 && <span style={{ color: '#C62828', fontWeight: 700, fontSize: '0.72rem' }}> -{Number(item.descuento_pct_vigente)}%</span>}
+                        </div>
                         {item.toppingsSeleccionados?.length > 0 && (
                           <div style={{ marginTop: 2 }}>
                             {item.toppingsSeleccionados.map((t, ti) => (
