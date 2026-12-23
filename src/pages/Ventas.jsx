@@ -351,7 +351,9 @@ const construirTicketESCPOS = (venta) => {
   texto('Cel: 04227184138\n');
   raw([ESC, 0x61, 0x00]);    // alinear izquierda
 
-  texto('\n\n\n');
+  // Solo 1 línea de avance: la orden de corte ya adelanta el papel hasta la cuchilla/borde de corte.
+  // (Antes eran 3 líneas y quedaba mucho papel en blanco entre un ticket y otro.)
+  texto('\n');
   raw([GS, 0x56, 0x42, 0x00]); // corte parcial (si la impresora lo soporta; si no, no hace nada)
   return new Uint8Array(bytes);
 };
