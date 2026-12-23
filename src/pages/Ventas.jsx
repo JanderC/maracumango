@@ -670,11 +670,23 @@ export default function Ventas() {
     return () => clearInterval(t);
   }, []);
 
-  // Aviso si se está vendiendo con la caja cerrada (el efectivo no quedaría cuadrado)
+  // Sin caja abierta no se puede registrar ni dejar pedidos en espera (el servidor también lo bloquea).
+  // Se revisa al entrar, cada 30 s y al volver a la pestaña, por si la abrieron/cerraron en otro equipo.
   const [cajaAbierta, setCajaAbierta] = useState(null);
   useEffect(() => {
-    API.get('/caja/actual').then(({ data }) => setCajaAbierta(!!data.sesion)).catch(() => setCajaAbierta(null));
+    const revisar = () => API.get('/caja/actual').then(({ data }) => setCajaAbierta(!!data.sesion)).catch(() => {});
+    revisar();
+    const t = setInterval(revisar, 30000);
+    window.addEventListener('focus', revisar);
+    return () => { clearInterval(t); window.removeEventListener('focus', revisar); };
   }, []);
+  const cajaCerrada = cajaAbierta === false;
+  // Mensajes del servidor que requieren algo más que un toast normal
+  const manejarErrorVenta = (err, porDefecto) => {
+    const d = err.response?.data || {};
+    if (d.codigo === 'CAJA_CERRADA') setCajaAbierta(false);
+    toast.error(d.mensaje || porDefecto, d.codigo === 'SIN_INVENTARIO' ? { autoClose: 12000 } : undefined);
+  };
   useEffect(() => { if (vista === 'historial') cargarHistorial(); }, [vista]);
 
   /* ── POS: agregar producto ── */
@@ -785,7 +797,7 @@ export default function Ventas() {
       setCarrito([]); setNotas(''); setMontoRecibido(''); setModalGuardarEspera(false);
       cargarEspera();
     } catch (err) {
-      toast.error(err.response?.data?.mensaje || 'No se pudo dejar en espera');
+      manejarErrorVenta(err, 'No se pudo dejar en espera');
     } finally { setGuardandoEspera(false); }
   };
 
@@ -876,6 +888,7 @@ export default function Ventas() {
 
   /* ── Confirmar venta ── */
   const confirmarVenta = async () => {
+    if (cajaCerrada) { toast.error('La caja está cerrada. Ábrela en Caja para poder vender'); return; }
     if (carrito.length === 0) { toast.error('El carrito está vacío'); return; }
     if (!tasaCop) { toast.error('No hay tasa COP cargada. Regístrala en Tasas de cambio'); return; }
     if (usaBs && !tasa) { toast.error('Ingresa la tasa de cambio (BS/USD)'); return; }
@@ -935,7 +948,7 @@ export default function Ventas() {
       setModalTicket(true);
       if (imprimirActivo) imprimirOrdenPreparacion(data.venta);
     } catch (err) {
-      toast.error(err.response?.data?.mensaje || 'Error procesando pedido');
+      manejarErrorVenta(err, 'Error procesando pedido');
     } finally { setProcesando(false); }
   };
 
@@ -1049,7 +1062,7 @@ export default function Ventas() {
           background: '#FFF3E0', border: '1px solid #FFB300', borderRadius: 12, padding: '10px 16px', marginBottom: 16,
           display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: '0.85rem'
         }}>
-          <span style={{ color: '#E65100', fontWeight: 600 }}>🔒 La caja está cerrada. Ábrela para que el efectivo de las ventas quede cuadrado.</span>
+          <span style={{ color: '#E65100', fontWeight: 600 }}>🔒 La caja está cerrada. No se pueden registrar pedidos hasta que la abras.</span>
           <Link to="/caja" className="btn-naranja" style={{ padding: '6px 16px', textDecoration: 'none', fontSize: '0.8rem' }}>Abrir caja</Link>
         </div>
       )}
@@ -1665,27 +1678,30 @@ export default function Ventas() {
                 )}
 
                 <button
+                  data-testid="btn-registrar"
                   onClick={confirmarVenta}
-                  disabled={procesando}
+                  disabled={procesando || cajaCerrada}
                   style={{
                     width: '100%', padding: '13px',
-                    background: procesando ? '#9E9E9E' : 'var(--naranja)',
+                    background: procesando || cajaCerrada ? '#9E9E9E' : 'var(--naranja)',
                     color: '#fff', border: 'none', borderRadius: 14,
                     fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.95rem',
-                    cursor: procesando ? 'not-allowed' : 'pointer',
+                    cursor: procesando || cajaCerrada ? 'not-allowed' : 'pointer',
                     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8
                   }}
                 >
-                  {procesando ? <span className="spinner-border spinner-border-sm" /> : <RiCheckLine />}
-                  {procesando ? 'Procesando...' : 'Registrar pedido'}
+                  {procesando ? <span className="spinner-border spinner-border-sm" /> : cajaCerrada ? '🔒' : <RiCheckLine />}
+                  {procesando ? 'Procesando...' : cajaCerrada ? 'Abre la caja para vender' : 'Registrar pedido'}
                 </button>
                 <button
+                  data-testid="btn-dejar-espera"
                   onClick={() => { setReferenciaEspera(''); setModalGuardarEspera(true); }}
-                  disabled={procesando}
+                  disabled={procesando || cajaCerrada}
                   style={{
                     width: '100%', padding: '10px', marginTop: 8,
                     background: '#fff', color: '#E65100', border: '2px dashed var(--naranja)', borderRadius: 14,
-                    fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer',
+                    fontFamily: 'Poppins', fontWeight: 700, fontSize: '0.85rem', cursor: cajaCerrada ? 'not-allowed' : 'pointer',
+                    opacity: cajaCerrada ? 0.45 : 1,
                     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8
                   }}>
                   <RiPauseCircleLine /> Dejar en espera
